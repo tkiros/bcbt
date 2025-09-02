@@ -1,0 +1,90 @@
+version: '3.8'
+
+services:
+  database:
+    image: timescale/timescaledb:latest-pg15
+    container_name: database
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  typescript-api:
+    container_name: typescript-api
+    build:
+      context: ./typescript-api
+      dockerfile: Dockerfile
+    ports:
+      - "4000:4000"
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@database:5432/${POSTGRES_DB}
+      - JUP_API_KEY=${JUP_API_KEY}
+      - SOLANA_TRACKER_API_KEY=${SOLANA_TRACKER_API_KEY}
+      - WALLET_PRIVATE_KEY=${WALLET_PRIVATE_KEY}
+    volumes:
+      - ./typescript-api:/usr/src/app
+      - /usr/src/app/node_modules
+    restart: unless-stopped
+
+  rust-engine:
+    container_name: rust-engine
+    build:
+      context: ./rust-engine
+      dockerfile: Dockerfile
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@database:5432/${POSTGRES_DB}
+    volumes:
+      - ./rust-engine:/usr/src/app
+    restart: unless-stopped
+
+  dashboard:
+    container_name: dashboard
+    build:
+      context: ./dashboard
+      dockerfile: Dockerfile
+    ports:
+      - "3000:80" # CORRECTED: Nginx serves on port 80
+    depends_on:
+      - typescript-api
+    restart: unless-stopped
+    # CORRECTED: Removed volumes which are not suitable for a production nginx server
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+    command: --config.file=/etc/prometheus/prometheus.yml
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana-oss:latest
+    container_name: grafana
+    ports:
+      - "3001:3000"
+    volumes:
+      - ./config/grafana/datasources:/etc/grafana/provisioning/datasources
+      - ./config/grafana/dashboards:/etc/grafana/provisioning/dashboards
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+    driver: local
